@@ -623,8 +623,7 @@ struct Renderer::Impl {
     size_t pack_bytes = 0;
     std::set<PackKey> pack_requested;
     uint64_t pack_epoch = 0;
-    // Balls drawn round (add_ball): the last view's focal length, and scratch space.
-    double ball_focal = 0;
+    // Balls drawn round (add_ball): scratch space.
     std::vector<ta::Vertex> ball_points, ball_vertices;
     std::vector<size_t> ball_drawn;  // the list's strips that were part of one
     uint64_t frame = 0;
@@ -1858,7 +1857,7 @@ struct Renderer::Impl {
             }
         }
         // In a split screen, each player's view has its own middle.
-        balls::View view{src.width * 0.5, src.height * 0.5, ball_focal};
+        balls::View view{src.width * 0.5, src.height * 0.5, src.widen};
         for (unsigned k = 0; src.hud_viewports.count > 1 && k < src.hud_viewports.count; ++k) {
             const hud::Rect& r = src.hud_viewports.player[k];
             const float x = points[0].x, y = points[0].y;
@@ -1870,7 +1869,6 @@ struct Renderer::Impl {
             ball_drawn.resize(before);
             return false;
         }
-        ball_focal = view.focal;
         ball_vertices.clear();
         balls::draw(ball, view, like, ball_vertices);
         ta::Strip ring = s;

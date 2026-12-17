@@ -22,8 +22,9 @@ inline bool known(uint64_t texture_hash) {
 }
 
 struct View {
-    double x = 320, y = 240;  // where the eye looks, in screen pixels
-    double focal = 0;         // the screen's distance in them (0: not known yet)
+    double x = 320, y = 240;  // where the eye looks, in the game's pixels
+    double widen = 1;         // how much wider they are drawn than high (Source::widen): the game's cameras narrow the world by it
+    double focal = 0;         // the screen's distance, in pixels of their height
 };
 struct Ball {
     double x = 0, y = 0, z = 0, r = 0;
@@ -36,7 +37,7 @@ inline Ball fit(std::span<const ta::Vertex> points, const View& view, double foc
     const double n = double(points.size());
     const auto at = [&](const ta::Vertex& v, double* p) {
         p[2] = 1.0 / double(v.z);
-        p[0] = (double(v.x) - view.x) * p[2] / focal, p[1] = (double(v.y) - view.y) * p[2] / focal;
+        p[0] = (double(v.x) - view.x) * view.widen * p[2] / focal, p[1] = (double(v.y) - view.y) * p[2] / focal;
     };
     double p[3];
     for (const ta::Vertex& v : points) {
@@ -88,10 +89,11 @@ inline Ball fit(std::span<const ta::Vertex> points, const View& view, double foc
     return {mean[0] + c[0] * size, mean[1] + c[1] * size, mean[2] + c[2] * size, r * size, error};
 }
 
-// The ball some triangles' corners lie on; its radius is 0 if there is none.
-// `view.focal` is looked for when it is unknown or stopped fitting.
+// The ball some triangles' corners lie on, and the view's focal length; its
+// radius is 0 if there is none. The focal length is measured for each ball:
+// the game's cameras differ, and a wrong one draws the ball out of shape.
 inline Ball find(std::vector<ta::Vertex>& points, View& view) {
-    constexpr double kGood = 0.004, kEnough = 0.01;
+    constexpr double kEnough = 0.006, kNearest = 150, kFarthest = 2500, kStep = 1.08;
     const auto before = [](const ta::Vertex& a, const ta::Vertex& b) { return a.x != b.x ? a.x < b.x : a.y != b.y ? a.y < b.y : a.z < b.z; };
     std::sort(points.begin(), points.end(), before);
     points.erase(std::unique(points.begin(), points.end(), [&](const auto& a, const auto& b) { return !before(a, b) && !before(b, a); }), points.end());
@@ -99,20 +101,16 @@ inline Ball find(std::vector<ta::Vertex>& points, View& view) {
     for (const ta::Vertex& v : points)
         if (!(v.z > 0) || !std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) return {};
     Ball best;
-    if (view.focal > 0) best = fit(points, view, view.focal);
-    if (best.error > kGood) {
-        double focal = view.focal, step = 1.06;
-        for (double f = 150; f < 2000; f *= step)
-            if (const Ball b = fit(points, view, f); b.error < best.error) best = b, focal = f;
-        for (int k = 0; k < 6 && focal > 0; ++k) {
-            step = std::sqrt(step);
-            for (const double f : {focal / step, focal * step})
-                if (const Ball b = fit(points, view, f); b.error < best.error) best = b, focal = f;
-        }
-        if (best.error < kEnough) view.focal = focal;
+    const auto attempt = [&](double focal) {
+        if (const Ball b = fit(points, view, focal); b.error < best.error) best = b, view.focal = focal;
+    };
+    for (double f = kNearest; f < kFarthest; f *= kStep) attempt(f);
+    for (double step = std::sqrt(kStep); step > 1.0005; step = std::sqrt(step)) {
+        const double middle = view.focal;
+        attempt(middle / step), attempt(middle * step);
     }
     // Too near, part of it is behind the eye.
-    if (best.error > kEnough || best.z < best.r * 1.02) return {};
+    if (best.error > kEnough || view.focal < kNearest * kStep || view.focal > kFarthest / kStep || best.z < best.r * 1.02) return {};
     return best;
 }
 
@@ -135,7 +133,7 @@ inline void draw(const Ball& ball, const View& view, const ta::Vertex& like, std
         for (int i = 0; i < 3; ++i) n[i] = to[i] * c + a[i] * x + b[i] * y;
         ta::Vertex v = like;
         const double z = ball.z + ball.r * n[2];
-        v.x = float(view.x + (ball.x + ball.r * n[0]) / z * view.focal), v.y = float(view.y + (ball.y + ball.r * n[1]) / z * view.focal);
+        v.x = float(view.x + (ball.x + ball.r * n[0]) / z * view.focal / view.widen), v.y = float(view.y + (ball.y + ball.r * n[1]) / z * view.focal);
         v.z = float(1 / z);
         for (int i = 0; i < 2; ++i) v.u[i] = float(0.5 - 0.5 * n[0]), v.v[i] = float(0.5 - 0.5 * n[1]);
         return v;
