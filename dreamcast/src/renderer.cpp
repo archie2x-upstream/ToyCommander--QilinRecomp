@@ -6,6 +6,7 @@
 // rendering. Depth, its write and its compare are dynamic state.
 #include "renderer.hpp"
 #include "aspect.hpp"
+#include "balls.hpp"
 
 #include <algorithm>
 #include <array>
@@ -622,6 +623,10 @@ struct Renderer::Impl {
     size_t pack_bytes = 0;
     std::set<PackKey> pack_requested;
     uint64_t pack_epoch = 0;
+    // Balls drawn round (add_ball): the last view's focal length, and scratch space.
+    double ball_focal = 0;
+    std::vector<ta::Vertex> ball_points, ball_vertices;
+    std::vector<size_t> ball_drawn;  // the list's strips that were part of one
     uint64_t frame = 0;
     Stats stats{};
     float anisotropy = 1.0f;  // for filtered textures (set_anisotropy)
@@ -1801,6 +1806,60 @@ struct Renderer::Impl {
         else draws.push_back(d);
     }
 
+    // A polygon with a texture pack's picture for one of the known balls.
+    bool ball_strip(const Source& src, const ta::Strip& s) const {
+        if (!s.textured || s.sprite || s.two_volumes || pack_files.empty()) return false;
+        const uint32_t tcw = s.tcw[0] & ~texture::kMirroredAddressBit;
+        const uint64_t stride = texture::stride_select(tcw) ? src.stride : 0;
+        const auto t = textures.find(uint64_t{tcw} | uint64_t{s.tsp[0] & 0x3Fu} << 32 | stride << 38);
+        return t != textures.end() && t->second.pack.width && balls::known(t->second.pack.hash);
+    }
+
+    // Whether a strip is part of a ball drawn round, which is done at its first
+    // strip. A ball's strips are sent together and share their corners.
+    bool add_ball(const Source& src, const ta::Scene& scene, const std::vector<ta::Strip>& strips, size_t first) {
+        if (std::find(ball_drawn.begin(), ball_drawn.end(), first) != ball_drawn.end()) return true;
+        if (!ball_strip(src, strips[first])) return false;
+        const ta::Strip& s = strips[first];
+        std::vector<ta::Vertex>& points = ball_points;
+        const auto take = [&](const ta::Strip& q) { points.insert(points.end(), scene.vertices.data() + q.first, scene.vertices.data() + q.first + q.count); };
+        const auto touches = [&](const ta::Strip& q) {
+            return std::any_of(scene.vertices.data() + q.first, scene.vertices.data() + q.first + q.count, [&](const ta::Vertex& v) {
+                return std::any_of(points.begin(), points.end(), [&](const ta::Vertex& p) { return p.x == v.x && p.y == v.y && p.z == v.z; });
+            });
+        };
+        points.clear(), take(s);
+        const size_t before = ball_drawn.size();
+        for (bool more = true; more;) {
+            more = false;
+            for (size_t i = first + 1; i < strips.size() && strips[i].tcw[0] == s.tcw[0] && strips[i].tsp[0] == s.tsp[0]; ++i) {
+                if (std::find(ball_drawn.begin(), ball_drawn.end(), i) != ball_drawn.end() || !touches(strips[i])) continue;
+                take(strips[i]), ball_drawn.push_back(i), more = true;
+            }
+        }
+        // In a split screen, each player's view has its own middle.
+        balls::View view{src.width * 0.5, src.height * 0.5, ball_focal};
+        for (unsigned k = 0; src.hud_viewports.count > 1 && k < src.hud_viewports.count; ++k) {
+            const hud::Rect& r = src.hud_viewports.player[k];
+            const float x = points[0].x, y = points[0].y;
+            if (x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height) view.x = r.x + r.width * 0.5, view.y = r.y + r.height * 0.5;
+        }
+        const ta::Vertex like = scene.vertices[s.first];
+        const balls::Ball ball = balls::find(points, view);
+        if (!(ball.r > 0)) {
+            ball_drawn.resize(before);
+            return false;
+        }
+        ball_focal = view.focal;
+        ball_vertices.clear();
+        balls::draw(ball, view, like, ball_vertices);
+        ta::Strip ring = s;
+        ring.count = balls::kRingVertices;
+        ring.isp &= ~(3u << 27);  // no culling: only the near side is there
+        for (uint32_t k = 0; k < balls::kRings; ++k) add_strip(src, ring, ball_vertices.data() + k * balls::kRingVertices, false);
+        return true;
+    }
+
     // The translucent modifier volumes, for pvr.frag: a header (the volume
     // count, the shadow's factor, the depth scale, the picture's pixels per
     // scene pixel), then per volume its
@@ -2162,9 +2221,11 @@ struct Renderer::Impl {
                 collect_depths = !src.presort && !can_gpu_sort;
             }
             const std::vector<ta::Strip>& strips = scene.strips(list);
+            ball_drawn.clear();
             for (size_t i = 0; i < strips.size(); ++i) {
                 const ta::Strip& s = strips[i];
                 const auto position = hud_positions.empty() ? hud::Placement{} : hud_positions[hud::strip_number(scene, list, i)];
+                if (add_ball(src, scene, strips, i)) continue;
                 add_strip(src, s, scene.vertices.data() + s.first, false, 0, position);
                 if (list == ta::kTranslucent && !cheap && modified(s)) add_strip(src, s, scene.vertices.data() + s.first, false, 1, position);
             }
