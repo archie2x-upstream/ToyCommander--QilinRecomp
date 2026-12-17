@@ -8,6 +8,7 @@
 #include "aspect.hpp"
 
 #include <algorithm>
+#include <array>
 #include <new>
 #include <functional>
 #include <compare>
@@ -1448,8 +1449,19 @@ struct Renderer::Impl {
                     dump_file.clear();
                 }
             }
-            const PackKey pack{p.width, p.height, hash};
-            if (const auto it = pack_files.find(pack); it != pack_files.end()) {
+            PackKey pack{p.width, p.height, hash};
+            auto it = pack_files.find(pack);
+            // Nothing writes the three texels before a 16-bit texture's 1x1
+            // level, so they hold what was there before, and the hash with
+            // them. Failing a file for that, take one named with them zero.
+            if (constexpr size_t unused = 6; it == pack_files.end() && texture::mipmapped(tcw) && !texture::vq(tcw) &&
+                                             !texture::paletted(tcw) && raw.size() > unused) {
+                const std::array<uint8_t, unused> zeros{};
+                const uint64_t start = hash_bytes(zeros.data(), unused, 0xCBF29CE484222325ull);
+                const PackKey clean{p.width, p.height, hash_words(shape, 5, hash_bytes(raw.data() + unused, raw.size() - unused, start))};
+                if (it = pack_files.find(clean); it != pack_files.end()) pack = clean;
+            }
+            if (it != pack_files.end()) {
                 t.pack = pack;
                 if (const auto ready = pack_ready.find(pack); ready != pack_ready.end()) {
                     replacement = &ready->second;
