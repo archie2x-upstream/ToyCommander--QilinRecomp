@@ -264,6 +264,12 @@ bool Menu::handle(const void* event) {
                     qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
                 return true;
             }
+            if (!e.key.repeat && (e.key.key == SDLK_F4 || (e.key.key == SDLK_T && !shown))) {  // texture packs on or off
+                s_.texture_packs = !s_.texture_packs;
+                if (!save_settings(folder_, s_))
+                    qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
+                return true;
+            }
             if (!e.key.repeat && e.key.key == SDLK_F9) {  // a capture of the next frames, for a report
                 if (!frames_wanted_) {
                     frames_wanted_ = kCaptureFrames, frames_.clear();
@@ -678,7 +684,7 @@ void Menu::controls_page() {
         note_.clear();
     }
     ImGui::TextDisabled("An input on one control moves there from another.");
-    ImGui::TextDisabled("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F9: capture frames for a report. F11 or Alt+Enter: full screen.");
+    ImGui::TextDisabled("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F4 or T: texture packs. F9: capture frames for a report. F11 or Alt+Enter: full screen.");
 }
 
 void Menu::display_page() {
@@ -852,7 +858,7 @@ void Menu::display_page() {
         int sharp = int(s_.sharpness);
         if (ImGui::SliderInt("FSR sharpness", &sharp, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.sharpness = unsigned(sharp);
     }
-    ImGui::Checkbox("Texture packs", &s_.texture_packs);
+    ImGui::Checkbox("Texture packs (F4 or T)", &s_.texture_packs);
     ImGui::SameLine();
     ImGui::BeginDisabled(!s_.texture_packs);
     if (ImGui::Button("Reload")) reload_textures_ = true;
