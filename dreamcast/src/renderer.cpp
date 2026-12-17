@@ -1520,10 +1520,30 @@ struct Renderer::Impl {
             t.image = Image::create(gpu, width, height, kColourFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, image_levels);
             if (fresh) ++stats.textures;
         }
-        if (replacement) queue_upload(t.image, replacement->pixels.data(), new_image);
+        if (replacement) {
+            const UploadMemory upload = allocate_upload(mip_texels(width, height, image_levels));
+            std::memcpy(upload.pixels, replacement->pixels.data(), mip_texels(width, height, image_levels) * sizeof(uint32_t));
+            if (texture::format(tcw) == texture::kArgb1555) far_levels(p, levels, width, height, image_levels, upload.pixels);
+            record_upload(t.image, upload, new_image);
+        }
         else if (!dump_file.empty()) queue_upload(t.image, dump_texels.data(), new_image);
         else record_upload(t.image, original, new_image);
         return t;
+    }
+
+    // A texture that is either there or not at each texel (a railway track, a
+    // fence) has smaller levels made by hand, which fill in as they shrink.
+    // Averaged, a replacement's would fade from sight in the distance instead:
+    // the game's own take their place, from the first one smaller than the
+    // original.
+    void far_levels(const texture::Params& p, uint32_t levels, uint32_t width, uint32_t height, uint32_t image_levels, uint32_t* pixels) {
+        const uint32_t times = width / p.width;
+        if (levels < 2 || !std::has_single_bit(times) || width != p.width * times || height != p.height * times) return;
+        const uint32_t above = uint32_t(std::countr_zero(times));
+        for (uint32_t l = 0; l < image_levels; ++l) {
+            if (l > above && l - above < levels) texture::decode_level(p, raw.data(), l - above, pixels);
+            pixels += size_t{std::max(width >> l, 1u)} * std::max(height >> l, 1u);
+        }
     }
 
     VkDescriptorSet binding_for(const Source& src, uint32_t tsp, uint32_t tcw) {
