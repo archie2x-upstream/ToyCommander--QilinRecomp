@@ -265,9 +265,7 @@ bool Menu::handle(const void* event) {
                 return true;
             }
             if (!e.key.repeat && (e.key.key == SDLK_F4 || (e.key.key == SDLK_T && !shown))) {  // texture packs on or off
-                s_.texture_packs = !s_.texture_packs;
-                if (!save_settings(folder_, s_))
-                    qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
+                toggle_texture_packs();
                 return true;
             }
             if (!e.key.repeat && e.key.key == SDLK_F9) {  // a capture of the next frames, for a report
@@ -284,6 +282,16 @@ bool Menu::handle(const void* event) {
             if (pad_shortcut) {
                 toggle();
                 return true;
+            }
+            // The right shoulder button, where no control uses it: texture packs on or off.
+            if (e.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER && !shown) {
+                bool used = false;
+                for (const auto& control : s_.controls)
+                    for (const Binding& b : control) used |= b.kind == Binding::kPad && b.pad == host::kPadRB;
+                if (!used) {
+                    toggle_texture_packs();
+                    return true;
+                }
             }
             break;
         }
@@ -305,6 +313,12 @@ bool Menu::handle(const void* event) {
         case SDL_EVENT_GAMEPAD_AXIS_MOTION: return true;
         default: return false;
     }
+}
+
+void Menu::toggle_texture_packs() {
+    s_.texture_packs = !s_.texture_packs;
+    if (!save_settings(folder_, s_))
+        qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
 }
 
 void Menu::toggle() {
@@ -684,7 +698,7 @@ void Menu::controls_page() {
         note_.clear();
     }
     ImGui::TextDisabled("An input on one control moves there from another.");
-    ImGui::TextDisabled("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F4 or T: texture packs. F9: capture frames for a report. F11 or Alt+Enter: full screen.");
+    ImGui::TextDisabled("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F4 or T (controller: RB, where no control uses it): texture packs. F9: capture frames for a report. F11 or Alt+Enter: full screen.");
 }
 
 void Menu::display_page() {

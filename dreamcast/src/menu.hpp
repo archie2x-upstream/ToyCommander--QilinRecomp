@@ -91,6 +91,7 @@ private:
     qilin::MenuShortcut menu_shortcut_;
     qilin::MenuPreviewInput preview_input_;
     bool handle(const void* sdl_event);
+    void toggle_texture_packs();
     void toggle();
     void close();
     void draw_menu();
