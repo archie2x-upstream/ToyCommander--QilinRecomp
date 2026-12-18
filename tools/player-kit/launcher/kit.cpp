@@ -221,6 +221,7 @@ std::expected<Kit, std::string> make_kit(const fs::path& launcher, const Layout&
     if (k.extract_disc_images && k.input != InputKind::Either) return bad("has extract_disc_images = 1, which needs input = either");
     if (k.input != InputKind::Folder) k.input_extensions = split_extensions(get("input_extensions", kDefaultExtensions));
     k.input_noun = get("input_noun", k.input == InputKind::Folder ? "game folder" : "disc");
+    k.build_time = get("build_time", "a few minutes, up to 15 on a slower computer");
     if (k.input_noun.empty()) return bad("has an empty input_noun");
     std::string hint;
     if (k.input == InputKind::Folder) hint = "Choose the folder that holds your " + k.input_noun + ".";
@@ -233,6 +234,10 @@ std::expected<Kit, std::string> make_kit(const fs::path& launcher, const Layout&
     k.input_hint = get("input_hint", hint);
     k.disc_images = split_extensions(get("dolphin_images"));
     if (!k.disc_images.empty() && k.input != InputKind::Folder) return bad("has dolphin_images, which needs input = folder");
+    k.native_images = split_extensions(get("native_images"));
+    for (const std::string& extension : k.native_images)
+        if (std::find(k.disc_images.begin(), k.disc_images.end(), extension) == k.disc_images.end())
+            return bad("has native_images = " + get("native_images") + ", each of which must be in dolphin_images too");
 
     // The commands: identify, the recompiler's steps, the game's arguments.
     k.identify = get("identify", kDefaultIdentify);
@@ -272,6 +277,13 @@ std::expected<Kit, std::string> make_kit(const fs::path& launcher, const Layout&
     };
     k.old_files = list("old_files");
     k.old_input_files = list("old_input_file");
+    // input_inside (input = folder or either): what the game folder holds, so a choice of something
+    // inside it (the disc's sys folder, its sys/main.dol) is taken for the folder (input_folder_for).
+    k.input_inside = list("input_inside");
+    if (!trim(get("input_inside")).empty()) {
+        if (k.input == InputKind::File) return bad("has input_inside, which needs input = folder or either");
+        if (k.input_inside.empty()) return bad("says input_inside = " + get("input_inside") + " (paths inside the game folder, such as sys/main.dol)");
+    }
     const auto number = [&](std::string_view key, std::uint64_t& into) -> bool {
         if (!has(key)) return true;
         const std::string text = get(key);
@@ -478,7 +490,7 @@ std::expected<void, std::string> write_file(const fs::path& path, std::string_vi
     if (std::fclose(file) != 0 || !written) {
         std::error_code ec;
         fs::remove(temporary, ec);
-        return std::unexpected("can't write " + show(temporary));
+        return std::unexpected("can't write " + show(path));  // (not the temporary's \\?\ name)
     }
     // On Windows two simultaneous replacements can contend even when each
     // writer owns a distinct temporary. Serialize publication in this process.

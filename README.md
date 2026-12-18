@@ -1,12 +1,29 @@
 # ToyCommander--QilinRecomp
 
-**Plays on Windows, macOS, Linux and iPad / iPhone (iOS).** The Mac download installs it on your iPad or iPhone.
+**Plays on Windows, macOS, Linux, Android and iPad / iPhone (iOS).** The Mac download installs it on your iPad or iPhone.
 
 Static recompilations of **Toy Commander** (No Cliché / Sega, Dreamcast, 1999) and **Toy Racer** (No Cliché / Sega, Dreamcast, 2000) into portable C++23 with a Vulkan 1.3 renderer, for 64-bit Windows, Linux and macOS on x86-64 or ARM64. Any GPU with a Vulkan 1.3 driver is in scope, down to the Raspberry Pi 4 (Mesa 24.3+). Macs run it through MoltenVK.
 
-The two games share an engine and most of this repository's code; each has its own program (`toycommander`, `toyracer`), releases and changelog.
+The two games share an engine and most of this repository's code; each has its own program (`toycommander`, `toyracer`). Since 0.19.9 they share one download, one release and [one changelog](CHANGELOG.md) (Toy Racer's earlier releases: [`toyracer/CHANGELOG.md`](toyracer/CHANGELOG.md)).
 
 > **No game data is included, and none ever will be.** You need your own copy: Toy Commander's USA disc (`MK-57020`, `V1.022`) or Toy Racer's European disc (`MK-5114950`, `V1.050`, its only release), as a Redump-style dump (a `.cue` beside one `.bin` per track), a `.gdi` with its track files, or a `.chd`. The tools read it from a path you give them.
+
+## Your disc
+
+**Supported releases** (one disc for each game; the recompiler's known builds, `recomp/src/bootfile.cpp`):
+
+| Release | Product | Version | Boot file checked: SHA-256 |
+|---|---|---|---|
+| Toy Commander (USA) | `MK-57020` | 1.022 | `1GUTH.BIN`: `ee68a326da964fec5892b7226311f2293fd3a0bbf5bac496ec82991964d49bbd` |
+| Toy Racer (Europe) | `MK-5114950` | 1.050 | `1TOYRACE.BIN`: `da29a065f9db779f0c95d778de36c019848b211ad93a667244bf58e9a10ee5d4` |
+
+**Files:** a `.cue` with its `.bin` tracks beside it, a `.gdi` with its track files beside it, or a `.chd` on its own. The download reads them where they are: nothing else is needed, and nothing is uploaded. Other kinds are refused: a `.cdi`, an `.iso`, or a `.zip`/`.7z` of the dump (unpack it first).
+
+**Make one from your own console:** dump your own GD-ROM as a Redump-style dump (a `.cue` and one `.bin` per track); this repository has no dumping guide of its own.
+
+**Check your dump:** the launcher checks it as soon as you choose it, or run `qilin identify <disc.cue> --json` (exit 0 the right disc, or another release of the game, built unchecked; 3 another disc; 2 unreadable). It hashes the boot file the disc's bootstrap names and compares it with the table. The right disc: "This is Toy Commander (USA), MK-57020 version 1.022: the right disc." (or "This is Toy Racer (Europe), MK-5114950 version 1.050: the right disc."). Another game's disc: "This disc isn't a version this download knows…", naming what the disc says it is (product, version, region, kind of file) and what is needed.
+
+**Other versions:** another region's or version's disc of either game (Toy Commander's European or Japanese one), whose bootstrap (IP.BIN) names the game, is taken *unchecked*: identify answers exit 0, "a release of the game this port hasn't been checked with, so it is built unchecked", with its title, product, version, boot file, and the boot file's and IP.BIN's SHA-256 (also on standard error), and the launcher builds it with `qilin lift --unchecked` as that game. It plays only as far as the recompiler's own analysis reaches, without widescreen, the native Sega libraries and the port's other additions: today Toy Commander's unchecked build stops at its first instruction (the libraries' start-up is the known build's), with a message naming the disc and its hashes. Please [open an issue](https://github.com/Qilin1066/ToyCommander--QilinRecomp/issues) with that message, so the release can be added. Saves are the game's, not the region's: each game keeps one memory card (`memory_card_a1.bin`) in its own data folder (`toycommander`, `toyracer`), whichever disc it was built from.
 
 ## Features
 
@@ -69,6 +86,22 @@ The same launcher includes both games. Each needs its own disc. If you used a se
 On Windows, settings (including the F1 menu), saves, logs and caches are kept in `data/<game>/` beside the launcher (`data/toycommander/` or `data/toyracer/`). The switch from AppData starts fresh once; old AppData files are left alone. Subsequent updates and recompilation preserve the portable data folder. Copy it with the game when moving to another folder; deleting the whole folder also deletes its saves. The `QILIN_SAVE_DIR` override still works.
 
 You need 64-bit Windows 10 or 11, a graphics driver with Vulkan 1.3 (any recent NVIDIA, AMD or Intel one), and your own disc dumped as a `.cue` with its `.bin` tracks, a `.gdi` or a `.chd`. The zip's `README.txt` has the controls; **F1** or **Esc** opens the settings menu, and **F9** captures the next pictures for a bug report (with the log and the settings, in one `.tar` in `captures` in the data folder: send it with the report; the log alone is `toycommander.log` or `toyracer.log` there, and `.old.log` the run before). Nothing from the game is in the download, and your game files never leave your PC.
+
+**On Linux:** download `ToyCommander--QilinRecomp-…-linux-x86_64.tar.gz` (an Intel or AMD PC) or `…-linux-arm64.tar.gz` (64-bit ARM, a Raspberry Pi 4 or 5 included) from [**Releases**](https://github.com/Qilin1066/ToyCommander--QilinRecomp/releases), unpack it and run **`Play Toy Commander and Toy Racer`**; then as step 4 above. The compiler is included; you need a Vulkan 1.3 driver (Mesa 24.3 or later on a Raspberry Pi). Saves and settings are in `~/.local/share/qilin/`; the unpacked folder's `README.txt` has the rest.
+
+**On macOS:** download `ToyCommander--QilinRecomp-…-macos.dmg` (Apple silicon and Intel), open it and drag the app to Applications, then open it; if macOS blocks it, **System Settings → Privacy & Security → Open Anyway**. The launcher offers to install Apple's Command Line Tools if they are missing (it builds with them); then as step 4 above. Saves and settings are in `~/Library/Application Support/qilin/`.
+
+**On Android:**
+
+Each release also has `ToyCommander--QilinRecomp-…-android.apk`, one app for both games, as the desktop download is, for a 64-bit ARM phone or tablet with Android 13 or later and a Vulkan 1.3 driver. The app builds the game on the device itself; no PC is needed.
+
+1. Download the APK on the device and open it (allow your browser or file manager to install apps when Android asks). If you installed an earlier preview APK, uninstall it first: the release APKs are signed with the project's own key, the same for every release, so later updates install over them.
+2. Open the app and choose your disc: **Choose game (CHD file)** for a `.chd`, or **Choose a GDI or CUE folder** for a folder holding the `.gdi` or `.cue` and its track files. It's copied into the app, which tells which game it is.
+3. Tap **Build Toy Commander** (or **Build Toy Racer**): the app recompiles and compiles the game on the device (it takes a while), then **Play Toy Commander** (or **Play Toy Racer**). Connect a game controller to play. If you have both discs, choose the other one too: each game keeps its own build and saves.
+
+**If you had the earlier per-game apps** (releases up to 0.20.0 had a Toy Commander app and a Toy Racer app): the new app installs over the Toy Commander app and keeps its saves and its disc (tap **Build Toy Commander** once, as after any update). The old Toy Racer app is a separate app and isn't replaced. Android keeps each app's saves private to it, so they can't be moved into the new app: keep the old Toy Racer app installed for as long as you want its saves (it still plays, but gets no updates); uninstalling it deletes them. Toy Racer in the new app starts with fresh saves.
+
+The APK is built by `.github/workflows/android-apk.yml` (`tools/player-kit/build-android-apk.sh`, the app in `tools/player-kit/android/`), which also runs the on-device toolchain in an Android emulator before each release.
 
 ### From the source
 

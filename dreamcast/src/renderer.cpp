@@ -1719,7 +1719,7 @@ struct Renderer::Impl {
         d.depth = background ? 7u : depth_mode(s.isp);
         d.depth_write = !z_write_off(s.isp);
         d.hud = placement;
-        d.overlay = !background && (placement.frame ||
+        d.overlay = !background && (placement.frame || hud::in_view(src.hud_viewports, s.pcw, s.clip) ||
                                   (src.ui_scene ? !hud::screen_fill(src.width, s, v)
                                                 : (src.widen != 1.0f || placement.player >= 0) && overlay(src, s, v)));
         if (opaque_volumes && !translucent) d.stencil = !background && modified(s) ? Stencil::mark_shadow : Stencil::mark_none;
@@ -2040,6 +2040,7 @@ struct Renderer::Impl {
     // scene pixel), then per volume its
     // bounds on screen and its triangles' range, then the triangles (three
     // vec4s each: x, y, z). False if there are none.
+    bool volumes_dropped_logged = false;  // collect_translucent_volumes said once that a scene had too many
     bool collect_translucent_volumes(const Source& src, const ta::Scene& scene) {
         volume_data.assign(kTrianglesAt, 0.0f);
         uint32_t volumes = 0, first = 0;
@@ -2047,7 +2048,17 @@ struct Renderer::Impl {
         const auto end_volume = [&] {
             const uint32_t count = uint32_t((volume_data.size() - kTrianglesAt) / 12) - first;
             if (count == 0) return;
-            if (volumes == kMaxVolumes) throw rt::Stop{rt::Stop::Unsupported, 0, volumes};
+            if (volumes == kMaxVolumes) {
+                // More than pvr.frag holds: the rest are left out (their polygons drawn as outside
+                // every volume, unshadowed) rather than ending the game over a busy scene.
+                volume_data.resize(kTrianglesAt + size_t{first} * 12);
+                box[0] = box[1] = 1e30f, box[2] = box[3] = -1e30f;
+                if (!volumes_dropped_logged) {
+                    volumes_dropped_logged = true;
+                    rt::log("renderer: a scene has more than %u translucent modifier volumes: the rest aren't drawn", kMaxVolumes);
+                }
+                return;
+            }
             float* v = volume_data.data() + kVolumesAt + volumes * 8;
             std::memcpy(v, box, sizeof box);
             const uint32_t range[2] = {first, count};

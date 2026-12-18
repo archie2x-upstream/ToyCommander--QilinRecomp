@@ -1,29 +1,46 @@
 #!/usr/bin/env python3
-"""Stage an Android APK that builds the player’s Toy Commander disc on-device."""
+"""Stage the Android APK that builds the player’s Toy Commander or Toy Racer disc on-device."""
 import argparse
 import hashlib
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import zipfile
 
 
-ZIG_ARM64_SHA256 = "e7eef14c4b674845fa65bbd6ad0dbf82037f6cb4364db7973ed23579a5fc26c0"
+# Each ABI: zig 0.17.1's executable for that CPU's Linux (unmodified), clang's names for it.
+# x86_64 is the emulator's: CI's self-test APK, which runs without ARM translation.
+ABIS = {
+    "arm64-v8a": {"zig": "e7eef14c4b674845fa65bbd6ad0dbf82037f6cb4364db7973ed23579a5fc26c0",
+                  "triple": "aarch64-linux-android", "clang_arch": "aarch64"},
+    "x86_64": {"zig": "58959f01285c05a74276f09327b551d42ed6006bf325a78dc661a024e314987b",
+               "triple": "x86_64-linux-android", "clang_arch": "x86_64"},
+}
 
 
-def package_device_builder(kit, build, compiler, ndk, game):
+def package_device_builder(kit, build, compiler, ndk, games, abi="arm64-v8a"):
+    spec = ABIS[abi]
     with compiler.open("rb") as source:
-        if hashlib.file_digest(source, "sha256").hexdigest() != ZIG_ARM64_SHA256:
-            raise ValueError("Use the unmodified Zig 0.17.1 Linux AArch64 executable.")
+        if hashlib.file_digest(source, "sha256").hexdigest() != spec["zig"]:
+            raise ValueError(f"Use the unmodified Zig 0.17.1 Linux executable for {abi}.")
     if "Pkg.Revision = 29.0.14206865" not in (ndk / "source.properties").read_text():
         raise ValueError("The device builder requires the Android NDK r29 used for the game runtime.")
-    prebuilt, = (ndk / "toolchains/llvm/prebuilt").iterdir()
+    prebuilts = list((ndk / "toolchains/llvm/prebuilt").iterdir())
+    if len(prebuilts) != 1:
+        raise ValueError(f"The NDK at {ndk} has {len(prebuilts)} host toolchains in toolchains/llvm/prebuilt, not one: use an unmodified NDK r29.")
+    prebuilt = prebuilts[0]
     sysroot = prebuilt / "sysroot"
     clang = prebuilt / "lib/clang/21"
-    triple = "aarch64-linux-android"
+    triple = spec["triple"]
     lib = sysroot / "usr/lib" / triple
+    # The compiler's own headers (its intrinsics), from zig's release beside the executable:
+    # the NDK's are its clang 21's, and zig's clang 22 doesn't have some builtins they use.
+    headers = compiler.parent / "lib/include"
+    if not (headers / "arm_neon.h").is_file():
+        raise ValueError(f"Zig's lib/include folder is missing beside {compiler}: use its whole release.")
     builder = kit / "device-builder"
-    native = builder / "jniLibs/arm64-v8a"
+    native = builder / "jniLibs" / abi
     native.mkdir(parents=True)
     shutil.copy2(compiler, native / "libqilin_clang.so")
     shutil.copy2(build / "qilin", native / "libqilin_lift.so")
@@ -35,19 +52,22 @@ def package_device_builder(kit, build, compiler, ndk, game):
     shutil.copy2(ndk / "NOTICE.toolchain", assets / "licenses/NDK.txt")
     with zipfile.ZipFile(assets / "device-kit.zip", "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for source, prefix in ((kit / "include", "include"),
-                               (clang / "include", "clang/include"),
+                               (headers, "clang/include"),
                                (sysroot / "usr/include", "sysroot/usr/include")):
             for path in sorted(source.rglob("*")):
                 if path.is_file():
                     archive.write(path, prefix + "/" + path.relative_to(source).as_posix())
-        # The game's archive and the runtime both games share, as player-kit.cmake lays them
+        # Each game's archive and the runtime both games share, as player-kit.cmake lays them
         # out (kit/lib<game>_kit.a, kit/libqilin_runtime.a since the combined release): the
-        # game is linked with both, as <game>_android_link_check is.
-        archive.write(build / "kit" / ("lib" + game + "_kit.a"), "game.a")
+        # disc's game is linked with both, as <game>_android_link_check is (DeviceBuild).
+        for game in games:
+            archive.write(build / "kit" / ("lib" + game + "_kit.a"), f"games/{game}.a")
         archive.write(build / "kit" / "libqilin_runtime.a", "runtime.a")
-        archive.write(clang / "lib/linux/libclang_rt.builtins-aarch64-android.a", "builtins.a")
+        archive.write(clang / f"lib/linux/libclang_rt.builtins-{spec['clang_arch']}-android.a", "builtins.a")
+        # The self-test's code (DeviceBuild.selfTest): the recompiler has no test-program mode.
+        archive.write(Path(__file__).resolve().parent / "link_check.cpp", "selftest/link_check.cpp")
         prefix = f"sysroot/usr/lib/{triple}"
-        archive.write(clang / "lib/linux/aarch64/libunwind.a", f"{prefix}/libunwind.a")
+        archive.write(clang / f"lib/linux/{spec['clang_arch']}/libunwind.a", f"{prefix}/libunwind.a")
         for name in ("libc++_static.a", "libc++abi.a"):
             archive.write(lib / name, f"{prefix}/{name}")
         for name in ("crtbegin_so.o", "crtend_so.o", "libandroid.so", "liblog.so",
@@ -56,6 +76,8 @@ def package_device_builder(kit, build, compiler, ndk, game):
 
 
 def main():
+    if sys.version_info < (3, 11):
+        sys.exit("package-android: needs Python 3.11 or later (hashlib.file_digest)")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("--sdl", type=Path, required=True)
@@ -63,7 +85,8 @@ def main():
     parser.add_argument("--ndk", type=Path, required=True)
     parser.add_argument("--device-zig", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--game", choices=("toycommander", "toyracer"), required=True)
+    parser.add_argument("--games", nargs="+", choices=("toycommander", "toyracer"), required=True)
+    parser.add_argument("--abi", choices=sorted(ABIS), default="arm64-v8a")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     if args.output.exists():
@@ -85,7 +108,11 @@ def main():
             "zipStoreBase=GRADLE_USER_HOME\nzipStorePath=wrapper/dists\n", encoding="utf-8")
         shutil.copytree(args.licenses, kit / "LICENSES")
         shutil.copy2(root / "LICENSE", kit / "LICENSE.txt")
-        package_device_builder(kit, args.build, args.device_zig, args.ndk, args.game)
+        # What is wrong with an input is said in a line, not a traceback.
+        try:
+            package_device_builder(kit, args.build, args.device_zig, args.ndk, args.games, args.abi)
+        except (ValueError, OSError) as e:
+            parser.exit(2, f"package-android: {e}\n")
         kit.rename(args.output)
     print(args.output)
 

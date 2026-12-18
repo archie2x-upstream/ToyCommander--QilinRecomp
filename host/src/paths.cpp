@@ -219,13 +219,18 @@ LockAttempt attempt_lock(const std::filesystem::path& path) {
 #if defined(_WIN32)
     if (g_lock != INVALID_HANDLE_VALUE) return LockAttempt::busy;
     // No sharing: another process can't open the file while this handle lives.
-    const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // Deleted when the handle closes (on unlock, or by Windows when the process ends, however it ends), so
+    // no .lock is left in the folder after the game for a player to take as a sign it didn't close properly.
+    const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr, OPEN_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (h != INVALID_HANDLE_VALUE) {
         g_lock = h;
         return LockAttempt::acquired;
     }
     const DWORD error = GetLastError();
-    if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION) return LockAttempt::busy;
+    // (ERROR_DELETE_PENDING: the last copy's .lock, still held open by another program, an
+    // antivirus, as it closed. Busy and asked again, not run unlocked beside the next copy.)
+    if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || error == ERROR_DELETE_PENDING) return LockAttempt::busy;
     std::fprintf(stderr, QILIN_APP ": %s can't be opened (error %lu): another copy of the game on this folder won't be noticed\n",
                  utf8(path).c_str(), static_cast<unsigned long>(error));
 #else

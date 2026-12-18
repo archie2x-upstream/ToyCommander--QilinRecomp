@@ -18,6 +18,7 @@
 #include <unistd.h>
 #endif
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,6 +27,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -105,7 +107,12 @@ fs::path kit_folder() {
 // the one wanted), or anything else (unreadable).
 int identify(const fs::path& input, const std::string& build) {
     std::error_code ec;
-    const std::string text = read_all(fs::is_directory(input, ec) ? input / "identity.txt" : input);
+    std::string text = read_all(fs::is_directory(input, ec) ? input / "identity.txt" : input);
+    // A sheet, `FILE "<track>" BINARY`: answered from its track's text, as a disc is read from its tracks.
+    if (text.starts_with("FILE \"")) {
+        const std::size_t end = text.find('"', 6);
+        if (end != std::string::npos) text = read_all(input.parent_path() / text.substr(6, end - 6));
+    }
     if (text.starts_with("for:")) {
         std::string is = text.substr(4);
         while (!is.empty() && (is.back() == '\n' || is.back() == '\r')) is.pop_back();
@@ -154,6 +161,8 @@ int identify(const fs::path& input, const std::string& build) {
     return 2;
 }
 
+void write_synthetic_disc(const fs::path& data, bool whole);
+
 // Stands in for Dolphin's DolphinTool: `extract -i <image> -o <out> -p DATA
 // -q` makes <out>/DATA, a synthetic disc of two files (no game data), from
 // what the image file says: "wiiimage" whole, "short" one file missing
@@ -165,7 +174,19 @@ int extract(const fs::path& image, const fs::path& out) {
         std::fprintf(stderr, "Error: Unable to open disc image\n");
         return 1;
     }
-    const fs::path data = out / "DATA";
+    if (text == "wiiimage slow") std::this_thread::sleep_for(std::chrono::seconds(60));  // (the launcher's Stop ends it)
+    write_synthetic_disc(out / "DATA", text.starts_with("wiiimage"));
+    if (text == "wiiimage mutate") {
+        const auto time = fs::last_write_time(image);
+        std::ofstream(image, std::ios::binary | std::ios::trunc) << "wiiimage change";
+        fs::last_write_time(image, time);
+    }
+    return 0;
+}
+
+// The synthetic disc both extractors make: sys (boot.bin naming FXTE01,
+// main.dol, fst.bin), files/a.bin and (`whole`) files/d/b.bin.
+void write_synthetic_disc(const fs::path& data, bool whole) {
     fs::create_directories(data / "sys");
     fs::create_directories(data / "files" / "d");
     std::ofstream(data / "sys" / "boot.bin", std::ios::binary) << "FXTE01 synthetic";
@@ -176,13 +197,7 @@ int extract(const fs::path& image, const fs::path& out) {
                                  0, 'a', '.', 'b', 'i', 'n', 0, 'd', 0, 'b', '.', 'b', 'i', 'n', 0};
     std::ofstream(data / "sys" / "fst.bin", std::ios::binary).write(reinterpret_cast<const char*>(fst), sizeof fst);
     std::ofstream(data / "files" / "a.bin", std::ios::binary) << "abc";
-    if (text.starts_with("wiiimage")) std::ofstream(data / "files" / "d" / "b.bin", std::ios::binary) << "bbbbb";
-    if (text == "wiiimage mutate") {
-        const auto time = fs::last_write_time(image);
-        std::ofstream(image, std::ios::binary | std::ios::trunc) << "wiiimage change";
-        fs::last_write_time(image, time);
-    }
-    return 0;
+    if (whole) std::ofstream(data / "files" / "d" / "b.bin", std::ios::binary) << "bbbbb";
 }
 
 // Stands in for the kit's own extractor (extract_disc_images): `extract
@@ -190,7 +205,18 @@ int extract(const fs::path& image, const fs::path& out) {
 // "right", default.xbe) from an image saying "xboximage"; anything else is
 // an error.
 int kit_extract(const fs::path& image, const fs::path& out) {
-    if (!read_all(image).starts_with("xboximage")) {
+    const std::string text = read_all(image);
+    // native_images: "nativeimage" read as the synthetic disc, "wiiimage"
+    // (encrypted) declined with exit 4, for DolphinTool.
+    if (text.starts_with("nativeimage")) {
+        write_synthetic_disc(out, true);
+        return 0;
+    }
+    if (text.starts_with("wiiimage")) {
+        std::fprintf(stderr, "stub: an encrypted Wii disc image: Dolphin's disc tool reads it\n");
+        return 4;
+    }
+    if (!text.starts_with("xboximage")) {
         std::fprintf(stderr, "stub: not a disc image\n");
         return 1;
     }
@@ -314,6 +340,10 @@ int main(int argc, char** argv) {
             fs::create_directories(target.parent_path());
             std::ofstream object(target, std::ios::binary);
             if (std::getenv("QILIN_STUB_EMPTY_COMPILE")) return 0;
+            if (std::getenv("QILIN_STUB_DISK_FULL")) {  // as clang says it when the drive fills up mid-build
+                std::fprintf(stderr, "error: unable to open output file '%s': 'No space left on device'\n", output.c_str());
+                return 1;
+            }
             std::ifstream header(kit_folder() / "include" / "stub.hpp", std::ios::binary);
             object << header.rdbuf();
             return object ? 0 : 3;

@@ -12,7 +12,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 16.0 CACHE STRING "oldest iOS the runtime runs on")
 endif()
 # The single source of the version number (see CHANGELOG.md for the scheme).
-project(ToyCommanderQilinRecomp VERSION 0.19.10 LANGUAGES C CXX)
+project(ToyCommanderQilinRecomp VERSION 0.20.2 LANGUAGES C CXX)
 
 # ---- Language: C++23 everywhere (recompiler, runtime, generated code) ----
 set(CMAKE_CXX_STANDARD 23)
@@ -163,6 +163,15 @@ set_tests_properties(qilin_range_order_test PROPERTIES PASS_REGULAR_EXPRESSION "
 # A mistyped command is named.
 add_test(NAME qilin_unknown_command_test COMMAND qilin lfit x)
 set_tests_properties(qilin_unknown_command_test PROPERTIES PASS_REGULAR_EXPRESSION "unknown command lfit")
+# An option the command doesn't use is refused, not ignored (insns wrote no JSON and exited 0).
+add_test(NAME qilin_foreign_option_test COMMAND qilin insns no-such-boot-file.bin --json unused.json)
+set_tests_properties(qilin_foreign_option_test PROPERTIES PASS_REGULAR_EXPRESSION "insns doesn't take --json")
+# An option where a value belongs is a value left out (it lifted into a folder named --unchecked).
+add_test(NAME qilin_option_as_value_test COMMAND qilin lift no-such-boot-file.bin --out --unchecked)
+set_tests_properties(qilin_option_as_value_test PROPERTIES PASS_REGULAR_EXPRESSION "--out needs a value")
+# identify says its first problem (two files: not "needs --json"), as JSON, exit 2.
+add_test(NAME qilin_identify_first_problem_test COMMAND qilin identify a.cue b.cue)
+set_tests_properties(qilin_identify_first_problem_test PROPERTIES PASS_REGULAR_EXPRESSION "unexpected argument b.cue")
 
 # The downloads' launcher (tools/player-kit/launcher, the same files in every
 # project: ADOPTING.md there): its core and tests here, its program further
@@ -241,6 +250,12 @@ add_test(NAME qilin_difftest COMMAND qilin_difftest)
 include(host/host.cmake)
 include(dreamcast/dreamcast.cmake)
 include(tools/shared/shared.cmake)  # the shared files' check, a test
+# The shell scripts (the build script, the packaging and checks) parsed by sh and bash: bash once
+# failed to parse a quote inside ${...} that sh took (Simpsons Road Rage's build script).
+if(Python3_Interpreter_FOUND)
+    add_test(NAME qilin_shell_syntax_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/check/shell_syntax_test.py)
+    set_tests_properties(qilin_shell_syntax_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 # The tests use Toy Commander's host layer and names.
 qilin_dreamcast_tests(toycommander "Toy Commander")
 if(QILIN_HOST)
@@ -286,6 +301,10 @@ include(tools/player-kit/player-kit.cmake)
 set(QILIN_TOYCOMMANDER_BOOT "" CACHE FILEPATH "Toy Commander (USA, MK-57020, V1.022) 1GUTH.BIN or the disc's .cue: builds toycommander")
 set(QILIN_TOYRACER_BOOT "" CACHE FILEPATH "Toy Racer (Europe, MK-5114950, V1.050) 1TOYRACE.BIN or the disc's .cue: builds toyracer")
 option(QILIN_RUN_CHECKED "the games check every guest memory access (bring-up; off for the player kit)" ON)
+# Another region's or version's disc of either game (the boot file no known build): lifted with
+# `qilin lift --unchecked`, the control flow the recompiler finds on its own (docs: the game stops at
+# the first indirect jump it can't follow, naming the disc and its hashes).
+option(QILIN_LIFT_UNCHECKED "lift boot files no known build is, with qilin lift --unchecked" OFF)
 option(QILIN_PLAYER_KIT "Build the player kits (tools/player-kit): each game's library as one archive, for the Windows and Linux downloads" OFF)
 set(QILIN_RT_SOURCES recomp/runtime/dispatch.cpp recomp/runtime/system.cpp recomp/runtime/memory.cpp recomp/runtime/bus.cpp)
 # (QILIN_DREAMCAST_SOURCES: dreamcast/dreamcast.cmake.)
@@ -369,9 +388,13 @@ function(qilin_game game title boot version)
         endif()
         list(APPEND gen_sources ${gen}/lifted_${i}.cpp)
     endforeach()
+    set(unchecked)
+    if(QILIN_LIFT_UNCHECKED)
+        set(unchecked --unchecked)
+    endif()
     add_custom_command(
         OUTPUT ${gen}/functions.hpp ${gen_sources}
-        COMMAND qilin lift ${boot} --out ${gen} --files ${QILIN_LIFT_FILES}
+        COMMAND qilin lift ${boot} --out ${gen} --files ${QILIN_LIFT_FILES} ${unchecked}
         DEPENDS qilin ${boot}
         COMMENT "Lifting ${title}'s boot file to C++"
         VERBATIM)  # quoted for the shell: a Redump dump's name has parentheses and commas

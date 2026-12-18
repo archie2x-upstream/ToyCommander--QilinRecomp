@@ -54,6 +54,8 @@ public:
     bool quit_requested() const { return quit_; }
     // Said in the hint's place for a while, and in the menu (the settings file's mistakes at start).
     void notify(const std::string& text, uint64_t ms = 20000);
+    // A port can register one game-specific settings tab before opening the window.
+    static void set_extra_tab(const char* title, void (*draw)());
     void set_restore_note(const std::string& text) { restore_note_ = text; }
     // Whether the controls changed since the last call (the main loop's
     // table of them is rebuilt).
@@ -64,6 +66,9 @@ public:
     void set_parked(bool parked) { parked_ = parked; }
     // Asked to open: the game should park (video.cpp), then tick() opens it.
     bool wants_pause() const { return opening_ || open_; }
+    // A controller's buttons (qilin::host::kPad*) as the game may see them: Back
+    // and Start held back while they may be the menu's shortcut (menu_shortcut.hpp).
+    uint32_t game_pad_buttons(uint32_t controller, uint32_t buttons);
     // The internal resolution the game runs at (a change waits for the next start).
     void set_running_scale(unsigned scale) { running_scale_ = scale; }
     // The game can be drawn at other frame rates (game::frame_rate_choice): the Display page
@@ -86,6 +91,8 @@ public:
     void frame_shown();
 
     void finish_pending_capture();
+    // Closes the menu, saving its settings when it was open (also when the window closes under it).
+    void close();
 
 private:
     qilin::MenuShortcut menu_shortcut_;
@@ -93,7 +100,7 @@ private:
     bool handle(const void* sdl_event);
     void toggle_texture_packs();
     void toggle();
-    void close();
+    void settings_not_saved();
     void draw_menu();
     void controls_page();
     void display_page();
