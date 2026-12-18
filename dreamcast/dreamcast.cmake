@@ -35,6 +35,12 @@ function(qilin_dreamcast_menu game version)
 endfunction()
 
 function(qilin_dreamcast_tests game title)
+    # Toy Commander HD prompt geometry, without a GPU or game.
+    add_executable(dreamcast_menu_buttons_test dreamcast/tests/menu_buttons_test.cpp)
+    target_include_directories(dreamcast_menu_buttons_test PRIVATE dreamcast/src)
+    target_link_libraries(dreamcast_menu_buttons_test PRIVATE qilin_warnings)
+    add_test(NAME dreamcast_menu_buttons_test COMMAND dreamcast_menu_buttons_test)
+
     # HUD placement on wide screens (hud.cpp): no Vulkan, no game.
     add_executable(dreamcast_hud_test dreamcast/tests/hud_test.cpp dreamcast/src/hud.cpp)
     target_include_directories(dreamcast_hud_test PRIVATE dreamcast/src)

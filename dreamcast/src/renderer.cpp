@@ -7,6 +7,7 @@
 #include "renderer.hpp"
 #include "aspect.hpp"
 #include "balls.hpp"
+#include "menu_buttons.hpp"
 
 #include <algorithm>
 #include <array>
@@ -626,6 +627,16 @@ struct Renderer::Impl {
     // Balls drawn round (add_ball): scratch space.
     std::vector<ta::Vertex> ball_points, ball_vertices;
     std::vector<size_t> ball_drawn;  // the list's strips that were part of one
+    struct MenuButton {
+        menu_buttons::Button model;
+        const ta::Strip* face;
+        std::vector<const ta::Strip*> originals;
+        menu_buttons::Bounds bounds;
+    };
+    std::vector<MenuButton> menu_prompts;
+    std::vector<ta::Vertex> prompt_face, prompt_body, prompt_text;
+    std::vector<const ta::Strip*> prompt_glyphs;
+    float prompt_text_scale = 1;
     uint64_t frame = 0;
     Stats stats{};
     float anisotropy = 1.0f;  // for filtered textures (set_anisotropy)
@@ -1825,13 +1836,159 @@ struct Renderer::Impl {
         else draws.push_back(d);
     }
 
-    // A polygon with a texture pack's picture for one of the known balls.
-    bool ball_strip(const Source& src, const ta::Strip& s) const {
-        if (!s.textured || s.sprite || s.two_volumes || pack_files.empty()) return false;
+    uint64_t packed_hash(const Source& src, const ta::Strip& s) const {
+        if (!s.textured || s.sprite || s.two_volumes || pack_files.empty()) return 0;
         const uint32_t tcw = s.tcw[0] & ~texture::kMirroredAddressBit;
         const uint64_t stride = texture::stride_select(tcw) ? src.stride : 0;
         const auto t = textures.find(uint64_t{tcw} | uint64_t{s.tsp[0] & 0x3Fu} << 32 | stride << 38);
-        return t != textures.end() && t->second.pack.width && balls::known(t->second.pack.hash);
+        return t != textures.end() && t->second.pack.width ? t->second.pack.hash : 0;
+    }
+
+    bool ball_strip(const Source& src, const ta::Strip& s) const {
+        return balls::known(packed_hash(src, s));
+    }
+
+    void prepare_menu_prompts(const Source& src) {
+        menu_prompts.clear();
+        prompt_glyphs.clear(), prompt_text_scale = 1;
+        if (!src.ui_scene || pack_files.empty()) return;
+        const ta::Scene& scene = *src.scene;
+        const auto strip_points = [&](const ta::Strip& s) { return std::span(scene.vertices.data() + s.first, s.count); };
+        const auto claimed = [&](const ta::Strip* s) {
+            return std::any_of(menu_prompts.begin(), menu_prompts.end(), [&](const auto& p) {
+                return std::find(p.originals.begin(), p.originals.end(), s) != p.originals.end();
+            });
+        };
+        for (const ta::List list : {ta::kOpaque, ta::kPunchThrough, ta::kTranslucent}) {
+            const auto& strips = scene.strips(list);
+            for (const auto& s : strips) {
+                if (claimed(&s) || !menu_buttons::known(packed_hash(src, s))) continue;
+                MenuButton prompt{{}, &s, {&s}, {}};
+                std::vector<ta::Vertex> points(strip_points(s).begin(), strip_points(s).end());
+                // All strips of this face, but not another button with the same texture.
+                for (bool more = true; more;) {
+                    more = false;
+                    for (const auto& q : strips) {
+                        if (q.tcw[0] != s.tcw[0] || q.tsp[0] != s.tsp[0] || !q.textured ||
+                            std::find(prompt.originals.begin(), prompt.originals.end(), &q) != prompt.originals.end() ||
+                            !menu_buttons::touches(points, strip_points(q))) continue;
+                        points.insert(points.end(), strip_points(q).begin(), strip_points(q).end());
+                        prompt.originals.push_back(&q), more = true;
+                    }
+                }
+                prompt.model = menu_buttons::fit(points);
+                if (!prompt.model.valid) continue;
+                for (const ta::Strip* q : prompt.originals) {
+                    const auto face_points = strip_points(*q);
+                    for (size_t k = 0; k + 2 < face_points.size(); ++k)
+                        prompt.model.lighting.push_back({face_points[k], face_points[k + 1], face_points[k + 2]});
+                }
+                float face_x0 = points.front().x, face_x1 = face_x0, face_y0 = points.front().y, face_y1 = face_y0;
+                for (const auto& p : points) {
+                    face_x0 = std::min(face_x0, p.x), face_x1 = std::max(face_x1, p.x);
+                    face_y0 = std::min(face_y0, p.y), face_y1 = std::max(face_y1, p.y);
+                }
+                // The body can be in a different hardware list. Its exact shared
+                // corners, rather than screen bounds, associate it with this face.
+                const size_t body_at = prompt.originals.size();
+                unsigned body_points = 0;
+                for (bool more = true; more;) {
+                    more = false;
+                    for (const ta::List body_list : {ta::kOpaque, ta::kPunchThrough, ta::kTranslucent})
+                        for (const auto& q : scene.strips(body_list)) {
+                            if (q.textured || q.sprite || q.two_volumes || claimed(&q) ||
+                                std::find(prompt.originals.begin(), prompt.originals.end(), &q) != prompt.originals.end() ||
+                                !menu_buttons::touches(points, strip_points(q))) continue;
+                            body_points += q.count;
+                            points.insert(points.end(), strip_points(q).begin(), strip_points(q).end());
+                            prompt.originals.push_back(&q), more = true;
+                        }
+                }
+                if (!body_points) continue;  // not the complete prompt model
+                const auto& v = points.front();
+                prompt.bounds = {v.x, v.y, v.x, v.y, v.z};
+                for (const auto& p : points) {
+                    prompt.bounds.x0 = std::min(prompt.bounds.x0, p.x), prompt.bounds.y0 = std::min(prompt.bounds.y0, p.y);
+                    prompt.bounds.x1 = std::max(prompt.bounds.x1, p.x), prompt.bounds.y1 = std::max(prompt.bounds.y1, p.y);
+                    prompt.bounds.depth = std::min(prompt.bounds.depth, p.z);
+                }
+                // A letter can also be on a controller model. Never replace
+                // a larger object attached to it with the prompt's cylinder.
+                if (prompt.bounds.x1 - prompt.bounds.x0 > 2 * (face_x1 - face_x0) ||
+                    prompt.bounds.y1 - prompt.bounds.y0 > 2 * (face_y1 - face_y0)) continue;
+                prompt.bounds.x0 -= 2, prompt.bounds.y0 -= 2, prompt.bounds.x1 += 2, prompt.bounds.y1 += 2;
+                prompt.bounds.depth *= .9f;
+                bool body_valid = true;
+                for (size_t k = body_at; k < prompt.originals.size(); ++k) {
+                    const auto body_vertices = strip_points(*prompt.originals[k]);
+                    for (size_t j = 0; j + 2 < body_vertices.size(); ++j)
+                        body_valid &= prompt.model.add_body_lighting({body_vertices[j], body_vertices[j + 1], body_vertices[j + 2]});
+                }
+                // The game does not submit a back cap when it faces away.
+                if (!body_valid || !prompt.model.ready()) continue;
+                prompt.model.finish_lighting();
+                menu_prompts.push_back(std::move(prompt));
+            }
+        }
+        prepare_prompt_glyphs(src);
+    }
+
+    void prepare_prompt_glyphs(const Source& src) {
+        if (menu_prompts.empty()) return;
+        const auto& scene = *src.scene;
+        const auto points = [&](const ta::Strip& s) { return std::span(scene.vertices.data() + s.first, s.count); };
+        for (const auto& p : menu_prompts) prompt_text_scale = std::min(prompt_text_scale, p.bounds.depth);
+        std::vector<const ta::Strip*> faded;
+        for (const ta::List list : {ta::kOpaque, ta::kPunchThrough, ta::kTranslucent})
+            for (const auto& s : scene.strips(list)) {
+                const uint64_t hash = packed_hash(src, s);
+                if (!menu_buttons::fading_text(hash, s, points(s))) continue;
+                faded.push_back(&s);
+                if (std::any_of(menu_prompts.begin(), menu_prompts.end(), [&](const auto& p) {
+                        return menu_buttons::text_depth(hash, s, points(s), p.bounds) > 0;
+                    })) prompt_glyphs.push_back(&s);
+            }
+        // A shadow is offset by one pixel: its bounds may fall on the other
+        // side of a control's rectangle. Treat the two passes as one glyph.
+        const auto touching = prompt_glyphs;
+        for (const auto* s : faded) {
+            if (std::find(prompt_glyphs.begin(), prompt_glyphs.end(), s) != prompt_glyphs.end()) continue;
+            if (std::any_of(touching.begin(), touching.end(), [&](const auto* q) {
+                    return menu_buttons::same_glyph(points(*s), points(*q));
+                })) prompt_glyphs.push_back(s);
+        }
+    }
+
+    bool add_menu_prompt(const Source& src, const ta::Strip& s, hud::Placement placement) {
+        for (const auto& p : menu_prompts) {
+            if (std::find(p.originals.begin(), p.originals.end(), &s) == p.originals.end()) continue;
+            if (p.face != &s) return true;
+            menu_buttons::draw(p.model, src.scene->vertices[s.first], prompt_face, prompt_body);
+            ta::Strip ring = menu_buttons::opaque(s);
+            ring.count = menu_buttons::kStripVertices;
+            ring.textured = false;
+            if (!p.model.back_lighting.empty())
+                for (unsigned i = 0; i < menu_buttons::kRings; ++i)
+                    add_strip(src, ring, prompt_body.data() + i * ring.count, false, 0, placement);
+            for (unsigned i = 0; i < menu_buttons::kWallRings; ++i)
+                add_strip(src, ring, prompt_body.data() + (menu_buttons::kRings + i) * ring.count, false, 0, placement);
+            ring.textured = true;
+            for (unsigned i = 0; i < menu_buttons::kRings; ++i)
+                add_strip(src, ring, prompt_face.data() + i * ring.count, false, 0, placement);
+            return true;
+        }
+        return false;
+    }
+
+    bool add_prompt_text(const Source& src, const ta::Strip& s, hud::Placement placement) {
+        if (std::find(prompt_glyphs.begin(), prompt_glyphs.end(), &s) == prompt_glyphs.end()) return false;
+        const auto points = std::span(src.scene->vertices.data() + s.first, s.count);
+        prompt_text.assign(points.begin(), points.end());
+        // An absolute clamp tied the fill and shadow at one depth, allowing
+        // the shadow to sort in front. One common scale preserves all layers.
+        for (auto& v : prompt_text) v.z = menu_buttons::behind_depth(v.z, prompt_text_scale);
+        add_strip(src, menu_buttons::text_strip(s), prompt_text.data(), false, 0, placement);
+        return true;
     }
 
     // Whether a strip is part of a ball drawn round, which is done at its first
@@ -2230,6 +2387,7 @@ struct Renderer::Impl {
         translucent_volumes = !scene.modifiers(ta::kTranslucentModifier).empty() && collect_translucent_volumes(src, scene);
         if (src.background.count) add_strip(src, src.background, src.background_vertices, true);
         const auto hud_positions = hud::place(scene, src.hud_viewports, src.width, src.height, src.widen);
+        prepare_menu_prompts(src);
         size_t translucent_draws = 0, translucent_indices = 0;
         const bool can_gpu_sort = sorting && per_pixel_sort && (sort_sample_counts & samples);
         for (const ta::List list : {ta::kOpaque, ta::kPunchThrough, ta::kTranslucent}) {
@@ -2243,6 +2401,8 @@ struct Renderer::Impl {
             for (size_t i = 0; i < strips.size(); ++i) {
                 const ta::Strip& s = strips[i];
                 const auto position = hud_positions.empty() ? hud::Placement{} : hud_positions[hud::strip_number(scene, list, i)];
+                if (add_menu_prompt(src, s, position)) continue;
+                if (add_prompt_text(src, s, position)) continue;
                 if (add_ball(src, scene, strips, i)) continue;
                 add_strip(src, s, scene.vertices.data() + s.first, false, 0, position);
                 if (list == ta::kTranslucent && !cheap && modified(s)) add_strip(src, s, scene.vertices.data() + s.first, false, 1, position);
